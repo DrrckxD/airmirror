@@ -1,5 +1,6 @@
 # hasil build / biner (dibuat ulang dengan bundle_uxplay.sh dan PyInstaller)
 AirMirror.exe
+AirMirror/
 uxplay/
 build/
 dist/

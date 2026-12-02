@@ -14,6 +14,7 @@ Mirroring layar iPhone ke Windows **tanpa kabel**, plus kontrol iPhone dari PC m
 |---|---|
 | `airmirror.py` | GUI utama |
 | `phonectl.py` | Koneksi serial ke ESP32, overlay klik, kalibrasi kursor |
+| `usbctl.py` | Kontrol sentuhan lewat kabel USB (tanpa ESP32) |
 | `bundle_uxplay.sh` | Mengumpulkan `uxplay.exe` + DLL + plugin GStreamer ke `uxplay/` |
 | `esp32-mouse/` | Firmware ESP32 (PlatformIO) |
 
@@ -32,7 +33,7 @@ Mirroring layar iPhone ke Windows **tanpa kabel**, plus kontrol iPhone dari PC m
    ```
 4. Install dependensi Python:
    ```powershell
-   py -m pip install customtkinter pyserial pillow numpy
+   py -m pip install customtkinter pyserial pillow numpy pymobiledevice3
    ```
 5. Jalankan:
    ```powershell
@@ -65,6 +66,28 @@ Butuh board **ESP32 klasik** (punya Bluetooth), mis. ESP32 DevKit.
 3. Di AirMirror tab **Kontrol**: Cari & hubungkan ESP32, nyalakan kontrol, pilih kecepatan, lalu **Kalibrasi otomatis**.
 
 Mouse BLE hanya bergerak relatif, jadi posisi tap dihitung dari pojok kiri-atas dan bisa meleset sedikit. Kalibrasi diukur per kecepatan kursor.
+
+## Kontrol lewat kabel USB (tanpa ESP32)
+
+Mode ini memakai layanan sentuhan CoreDevice milik Apple (`com.apple.coredevice.hid.universalhidservice`, layanan yang dipakai Xcode) lewat [pymobiledevice3](https://github.com/doronz88/pymobiledevice3). Sentuhannya **absolut** (0..65535 di seluruh layar), jadi tidak perlu kalibrasi, dan terowongan userspace-nya tidak butuh Administrator.
+
+Syarat: iPhone dengan layanan ini (iOS terbaru; di pymobiledevice3 fitur display/HID ditandai iOS 27+), iTunes/Apple Devices terpasang di Windows, dan:
+
+1. Colok iPhone dengan kabel, buka kunci, ketuk **Trust**.
+2. Settings, Privacy & Security, **Developer Mode** ON (iPhone restart sekali).
+3. Pasang Developer Disk Image sekali:
+   ```powershell
+   py -m pymobiledevice3 mounter auto-mount
+   ```
+4. Di AirMirror tab **Kontrol**, pilih **Kabel USB (tanpa ESP32)**, klik **Hubungkan lewat kabel**, lalu nyalakan kontrol di jendela mirror.
+
+Dependensi tambahan: `py -m pip install pymobiledevice3`. Status: logika antrean sentuhan dites dengan perangkat palsu; belum dites dengan iPhone sungguhan.
+
+Untuk exe yang membawa mode kabel, build dengan:
+```powershell
+py -m PyInstaller --onedir --windowed --collect-all customtkinter --collect-all pymobiledevice3 --collect-all pytun_pmd3 --copy-metadata pyimg4 --copy-metadata pymobiledevice3 --name AirMirror --distpath . airmirror.py
+```
+Hasilnya folder `AirMirror\` (jalankan `AirMirror\AirMirror.exe`), sejajar dengan folder `uxplay\`. Pakai `--onedir`, bukan `--onefile`: dengan `pymobiledevice3` exe satu-file sekitar 90 MB dan butuh ~20 detik untuk terbuka setiap kali. Cek bundel dengan `AirMirror\AirMirror.exe --selftest` (hasil ditulis ke `%TEMP%\airmirror_selftest.txt`).
 
 ## Kredit
 

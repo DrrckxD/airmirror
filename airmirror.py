@@ -14,6 +14,10 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 
 from phonectl import MouseLink, client_rect_screen, find_windows_of_pid, fit_rect
+from usbctl import UsbLink
+
+MODE_USB = "Kabel USB (tanpa ESP32)"
+MODE_ESP = "ESP32 (Bluetooth)"
 
 HERE = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
 MSYS = r"C:\msys64\ucrt64\bin"
@@ -36,6 +40,7 @@ AMBER = "#f5a524"
 
 def find_uxplay():
     for p in (os.path.join(HERE, "uxplay", "uxplay.exe"),
+              os.path.join(HERE, "..", "uxplay", "uxplay.exe"),  # build onedir: AirMirror\AirMirror.exe
               os.path.join(HERE, "uxplay.exe"),
               os.path.join(MSYS, "uxplay.exe"),
               shutil.which("uxplay") or ""):
@@ -77,8 +82,8 @@ class App(ctk.CTk):
         super().__init__()
         ctk.set_appearance_mode("dark")
         self.title("AirMirror")
-        self.geometry("520x940")
-        self.minsize(480, 860)
+        self.geometry("520x860")
+        self.minsize(480, 640)
         self.configure(fg_color=BG)
 
         cfg = load_cfg()
@@ -128,7 +133,9 @@ class App(ctk.CTk):
         tabs.pack(fill="both", expand=True, pady=(10, 0))
         self.tabs = tabs
         main = tabs.add("Mirror")
-        self.build_control(tabs.add("Kontrol"))
+        sf = ctk.CTkScrollableFrame(tabs.add("Kontrol"), fg_color="transparent")
+        sf.pack(fill="both", expand=True)
+        self.build_control(sf)
         root = main
 
         # status card
@@ -222,11 +229,14 @@ class App(ctk.CTk):
 
     def build_control(self, parent):
         cfg = load_cfg()
-        self.link = MouseLink()
+        self.esp = MouseLink()
+        self.usb = UsbLink()
+        self.mode = ctk.StringVar(value=cfg.get("mode", MODE_ESP))
+        self.link = self.usb if self.mode.get() == MODE_USB else self.esp
         self.preset = ctk.StringVar(value=cfg.get("preset", "iPhone 12/13/14 (390x844)"))
         self.speed = ctk.StringVar(value=cfg.get("speed", "Sedang"))
         self.scales = cfg.get("scales", {})  # skala hasil kalibrasi per kecepatan
-        self.link.set_speed(self.speed.get())
+        self.esp.set_speed(self.speed.get())
         self.scale_var = ctk.DoubleVar(value=self.scales.get(self.speed.get(), cfg.get("scale", 1.0)))
         self.ctl_on = ctk.BooleanVar(value=False)
         self.overlay = None
@@ -235,8 +245,29 @@ class App(ctk.CTk):
         self.apply_preset()
         threading.Thread(target=self.ctl_worker, daemon=True).start()
 
+        cm = self.card(parent)
+        cm.pack(fill="x", pady=(6, 5))
+        ctk.CTkLabel(cm, text="Metode kontrol", font=("Segoe UI", 13, "bold"), text_color=TEXT).pack(
+            anchor="w", padx=18, pady=(12, 4))
+        ctk.CTkSegmentedButton(cm, variable=self.mode, values=[MODE_USB, MODE_ESP], selected_color=ACCENT,
+                               unselected_color=CARD2, command=self.set_mode).pack(fill="x", padx=18, pady=(0, 14))
+
+        # kartu mode kabel USB (tanpa ESP32)
+        cu = self.card(parent)
+        self.usb_card = cu
+        ctk.CTkLabel(cu, text="Koneksi kabel USB", font=("Segoe UI", 13, "bold"), text_color=TEXT).pack(
+            anchor="w", padx=18, pady=(12, 4))
+        self.usb_state = ctk.CTkLabel(cu, text="● iPhone (kabel): belum terhubung", font=("Segoe UI", 12),
+                                      text_color=MUTED, wraplength=430, justify="left")
+        self.usb_state.pack(anchor="w", padx=18, pady=(0, 8))
+        self.usb_btn = ctk.CTkButton(cu, text="Hubungkan lewat kabel", height=36, fg_color=ACCENT,
+                                     hover_color=ACCENT_H, command=self.connect_usb)
+        self.usb_btn.pack(fill="x", padx=18, pady=(0, 6))
+        ctk.CTkButton(cu, text="Tombol Home iPhone", height=32, fg_color=CARD2, hover_color="#2a2f3a",
+                      command=lambda: self.usb.press_home()).pack(fill="x", padx=18, pady=(0, 14))
+
         c1 = self.card(parent)
-        c1.pack(fill="x", pady=(6, 5))
+        self.esp_card = c1
         ctk.CTkLabel(c1, text="Koneksi ESP32", font=("Segoe UI", 13, "bold"), text_color=TEXT).pack(
             anchor="w", padx=18, pady=(12, 4))
         self.usb_lbl = ctk.CTkLabel(c1, text="● ESP32 (USB): belum terhubung", font=("Segoe UI", 12),
@@ -262,19 +293,21 @@ class App(ctk.CTk):
         ctk.CTkOptionMenu(c2, variable=self.preset, values=list(self.PRESETS), fg_color=CARD2,
                           button_color=CARD2, button_hover_color="#2a2f3a",
                           command=lambda _: self.apply_preset()).pack(fill="x", padx=18, pady=(2, 6))
-        ctk.CTkLabel(c2, text="Kecepatan kursor (lebih cepat = lebih sedikit delay)", font=("Segoe UI", 12),
+        eo = ctk.CTkFrame(c2, fg_color="transparent")  # bagian khusus mode ESP32
+        self.esp_only = eo
+        ctk.CTkLabel(eo, text="Kecepatan kursor (lebih cepat = lebih sedikit delay)", font=("Segoe UI", 12),
                      text_color=MUTED).pack(anchor="w", padx=18, pady=(4, 0))
-        ctk.CTkSegmentedButton(c2, variable=self.speed, values=list(MouseLink.SPEEDS),
+        ctk.CTkSegmentedButton(eo, variable=self.speed, values=list(MouseLink.SPEEDS),
                                selected_color=ACCENT, unselected_color=CARD2,
                                command=self.on_speed).pack(fill="x", padx=18, pady=(2, 6))
-        self.scale_lbl = ctk.CTkLabel(c2, text="", font=("Segoe UI", 12), text_color=MUTED)
+        self.scale_lbl = ctk.CTkLabel(eo, text="", font=("Segoe UI", 12), text_color=MUTED)
         self.scale_lbl.pack(anchor="w", padx=18)
-        ctk.CTkSlider(c2, from_=0.1, to=6.0, variable=self.scale_var, progress_color=ACCENT,
+        ctk.CTkSlider(eo, from_=0.1, to=6.0, variable=self.scale_var, progress_color=ACCENT,
                       command=lambda _: self.apply_preset()).pack(fill="x", padx=18, pady=(2, 8))
-        self.cal_btn = ctk.CTkButton(c2, text="Kalibrasi otomatis (ukur kursor di layar)", height=34,
+        self.cal_btn = ctk.CTkButton(eo, text="Kalibrasi otomatis (ukur kursor di layar)", height=34,
                                      fg_color=ACCENT, hover_color=ACCENT_H, command=self.auto_calibrate)
         self.cal_btn.pack(fill="x", padx=18, pady=(0, 8))
-        bt = ctk.CTkFrame(c2, fg_color="transparent")
+        bt = ctk.CTkFrame(eo, fg_color="transparent")
         bt.pack(fill="x", padx=18, pady=(0, 14))
         ctk.CTkButton(bt, text="Tes: tap di tengah", height=32, fg_color=CARD2, hover_color="#2a2f3a",
                       command=lambda: self.ctl_q.put(lambda: (self.link.home(), self.link.tap(0.5, 0.5)))
@@ -282,29 +315,60 @@ class App(ctk.CTk):
         ctk.CTkButton(bt, text="Home ulang kursor", height=32, fg_color=CARD2, hover_color="#2a2f3a",
                       command=lambda: self.ctl_q.put(self.link.home)
                       ).pack(side="left", expand=True, fill="x", padx=(4, 0))
+        self.c2_tail = ctk.CTkFrame(c2, fg_color="transparent", height=8)  # jarak bawah kartu
+        self.c2_tail.pack(fill="x")
 
         c3 = self.card(parent)
         c3.pack(fill="x", pady=5)
         ctk.CTkLabel(c3, text="Setup sekali di iPhone", font=("Segoe UI", 13, "bold"), text_color=TEXT).pack(
             anchor="w", padx=18, pady=(12, 2))
-        ctk.CTkLabel(
-            c3, font=("Segoe UI", 12), text_color=MUTED, justify="left", wraplength=430,
-            text="1. Settings > Accessibility > Touch > AssistiveTouch: ON.\n"
-                 "2. Di situ buka Devices > Bluetooth Devices > pilih \"AirMirror Mouse\".\n"
-                 "3. Kalau kursor meleset, geser slider kalibrasi lalu coba \"Tes: tap di tengah\".").pack(
-            anchor="w", padx=18, pady=(0, 12))
+        self.setup_lbl = ctk.CTkLabel(c3, font=("Segoe UI", 12), text_color=MUTED, justify="left",
+                                      wraplength=430, text="")
+        self.setup_lbl.pack(anchor="w", padx=18, pady=(0, 12))
+        self.c2 = c2
         self.apply_preset()
+        self.set_mode(self.mode.get(), save=False)
         self.after(500, self.ctl_status)
+
+    SETUP_ESP = ("1. Settings > Accessibility > Touch > AssistiveTouch: ON.\n"
+                 "2. Di situ buka Devices > Bluetooth Devices > pilih \"AirMirror Mouse\".\n"
+                 "3. Kalau kursor meleset, geser slider kalibrasi lalu coba \"Tes: tap di tengah\".")
+    SETUP_USB = ("1. Colok iPhone ke PC dengan kabel, buka kunci, ketuk Trust.\n"
+                 "2. Settings > Privacy & Security > Developer Mode: ON (iPhone restart sekali).\n"
+                 "3. Pasang Developer Disk Image sekali:  py -m pymobiledevice3 mounter auto-mount\n"
+                 "4. Klik \"Hubungkan lewat kabel\". Tap bersifat absolut, jadi tidak perlu kalibrasi.\n"
+                 "Catatan: butuh iPhone dengan layanan sentuhan CoreDevice (iOS terbaru, mis. iOS 27).")
+
+    def set_mode(self, name, save=True):
+        use_usb = name == MODE_USB
+        self.link = self.usb if use_usb else self.esp
+        self.apply_preset()
+        for w in (self.usb_card, self.esp_card):
+            w.pack_forget()
+        self.esp_only.pack_forget()
+        if use_usb:
+            self.usb_card.pack(fill="x", pady=5, before=self.c2)
+        else:
+            self.esp_card.pack(fill="x", pady=5, before=self.c2)
+            self.esp_only.pack(fill="x", before=self.c2_tail)
+        self.setup_lbl.configure(text=self.SETUP_USB if use_usb else self.SETUP_ESP)
+        if hasattr(self, "overlay") and self.overlay:  # ganti mode: matikan overlay lama
+            self.ctl_on.set(False)
+            self.toggle_overlay()
+        if save:
+            self.save()
 
     def apply_preset(self):
         w, h = self.PRESETS.get(self.preset.get(), (390, 844))
-        self.link.screen_w, self.link.screen_h = float(w), float(h)
-        self.link.scale = round(self.scale_var.get(), 2)
+        for lk in (self.esp, self.usb):
+            if hasattr(lk, "screen_w"):
+                lk.screen_w, lk.screen_h = float(w), float(h)
+        self.esp.scale = round(self.scale_var.get(), 2)
         if hasattr(self, "scale_lbl"):
-            self.scale_lbl.configure(text=f"Kalibrasi kecepatan kursor: x{self.link.scale:.2f}")
+            self.scale_lbl.configure(text=f"Kalibrasi kecepatan kursor: x{self.esp.scale:.2f}")
 
     def on_speed(self, name):
-        self.link.set_speed(name)
+        self.esp.set_speed(name)
         if name in self.scales:
             self.scale_var.set(self.scales[name])
             self.apply_preset()
@@ -314,7 +378,7 @@ class App(ctk.CTk):
         self.save()
 
     def auto_calibrate(self):
-        lk = self.link
+        lk = self.esp
         if not lk.usb_ok:
             messagebox.showwarning("Kalibrasi", "Hubungkan ESP32 dulu.")
             return
@@ -357,7 +421,7 @@ class App(ctk.CTk):
 
         def job():
             try:
-                port = self.link.connect()
+                port = self.esp.connect()
                 msg = f"Terhubung di {port}"
             except Exception as e:  # noqa: BLE001
                 msg = str(e)
@@ -366,14 +430,39 @@ class App(ctk.CTk):
 
         threading.Thread(target=job, daemon=True).start()
 
+    def connect_usb(self):
+        if not UsbLink.available():
+            messagebox.showerror("Kabel USB", "Library pymobiledevice3 tidak tersedia di app ini.\n"
+                                              "Install: py -m pip install pymobiledevice3")
+            return
+        self.usb_btn.configure(state="disabled", text="Menghubungkan... (bisa 10-30 detik)")
+
+        def job():
+            try:
+                ver = self.usb.connect()
+                msg = f"Terhubung ke iPhone lewat kabel (iOS {ver})." if ver else "Terhubung lewat kabel."
+            except Exception as e:  # noqa: BLE001
+                msg = f"Gagal: {e}"
+            self.after(0, lambda: (self.usb_btn.configure(state="normal", text="Hubungkan lewat kabel"),
+                                   messagebox.showinfo("Kabel USB", msg)))
+
+        threading.Thread(target=job, daemon=True).start()
+
     def ctl_status(self):
-        lk = self.link
+        lk = self.esp
         self.usb_lbl.configure(
             text=f"● ESP32 (USB): {'terhubung di ' + lk.port if lk.usb_ok else 'belum terhubung'}",
             text_color=GREEN if lk.usb_ok else MUTED)
         self.ble_lbl.configure(
             text=f"● iPhone (Bluetooth): {'terhubung' if lk.phone_connected else 'belum terhubung'}",
             text_color=GREEN if lk.phone_connected else MUTED)
+        u = self.usb
+        if u.phone_connected:
+            self.usb_state.configure(text="● iPhone (kabel): terhubung" + (f" (iOS {u.version})" if u.version else ""),
+                                     text_color=GREEN)
+        else:
+            self.usb_state.configure(text="● iPhone (kabel): belum terhubung" + (f"\n{u.error}" if u.error else ""),
+                                     text_color=RED if u.error else MUTED)
         self.after(500, self.ctl_status)
 
     def ctl_worker(self):
@@ -387,7 +476,7 @@ class App(ctk.CTk):
     def toggle_overlay(self):
         if self.ctl_on.get():
             if not self.link.usb_ok:
-                messagebox.showwarning("Kontrol", "Hubungkan ESP32 dulu.")
+                messagebox.showwarning("Kontrol", "Hubungkan iPhone dulu (kabel USB atau ESP32).")
                 self.ctl_on.set(False)
                 return
             self.overlay = tk.Toplevel(self)
@@ -517,7 +606,7 @@ class App(ctk.CTk):
                   "fullscreen": self.fullscreen.get(), "audio": self.audio.get(),
                   "record": self.record.get(), "recdir": self.recdir.get(),
                   "preset": self.preset.get(), "scale": round(self.scale_var.get(), 2),
-                  "speed": self.speed.get(), "scales": self.scales})
+                  "speed": self.speed.get(), "scales": self.scales, "mode": self.mode.get()})
 
     def build_cmd(self, exe):
         w, h = self.res.get().split("x")
@@ -603,15 +692,37 @@ class App(ctk.CTk):
     def on_close(self):
         self.save()
         self.stop()
-        self.link.send("U")
-        self.link.close()
+        self.esp.send("U")
+        self.esp.close()
+        self.usb.close()
         self.destroy()
 
 
+def selftest():
+    """Cek bahwa dependensi mode kabel ikut terbundel (dipakai untuk tes exe)."""
+    out = []
+    for mod in ("pymobiledevice3.remote.core_device.hid_service", "pymobiledevice3.remote.userspace_tunnel",
+                "serial", "numpy", "PIL.ImageGrab"):
+        try:
+            __import__(mod)
+            out.append(f"ok  {mod}")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"ERR {mod}: {e}")
+    out.append(f"UsbLink.available={UsbLink.available()}")
+    with open(os.path.join(os.environ.get("TEMP", "."), "airmirror_selftest.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(out))
+
+
 if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        selftest()
+        sys.exit(0)
     app = App()
     if "--autostart" in sys.argv:
         app.after(500, app.toggle)
+    if "--usb" in sys.argv:
+        app.mode.set(MODE_USB)
+        app.set_mode(MODE_USB, save=False)
     for a in sys.argv:
         if a.startswith("--tab="):
             app.after(300, lambda t=a[6:]: app.tabs.set(t))
